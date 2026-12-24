@@ -1,6 +1,8 @@
 <!doctype html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>محاسب محمول</title>
 <meta name="claude:search" content="تطبيق محاسبة عربي للمتاجر الصغيرة: بيع وشراء ومخزون وصندوق وحسابات العملاء، مع شاشة لتغيير الألوان والخط وشكل الأرقام. Arabic mobile accounting app.">
 <link href="https://fonts.googleapis.com/css2?family=Almarai:wght@400;700&family=Cairo:wght@400;700&family=Noto+Naskh+Arabic:wght@400;700&family=Tajawal:wght@400;700&display=swap" rel="stylesheet">
@@ -28,19 +30,93 @@ nav button[aria-current]{background:var(--p);color:#fff}
 </style></head><body>
 <main><div id="msg" role="status"></div><div id="v"></div></main><nav id="n"></nav><div id="lock" hidden></div>
 <script>
-const KEY='mm1',base={items:[],parties:[],sales:[],cash:[],ui:{p:'#1d4e89',bg:'#eef2f6',card:'#ffffff',tx:'#14212e',f:'Tajawal',s:16,num:'en'}};
-let D=structuredClone(base),tab='home',lines=[];
-try{D={...D,...JSON.parse(localStorage.getItem(KEY)||'{}')}}catch(e){}
+const KEY='mm1',ENC='mm2enc',ITER=600000,base={v:2,items:[],parties:[],sales:[],cash:[],ui:{p:'#1d4e89',bg:'#eef2f6',card:'#ffffff',tx:'#14212e',f:'Tajawal',s:16,num:'en'}};
+let D=structuredClone(base),tab='home',lines=[],dataKey=null,dataSalt=null,saveQueue=Promise.resolve();
 const $=id=>document.getElementById(id);
+const LS=k=>localStorage.getItem(k);
 const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt=n=>new Intl.NumberFormat(D.ui.num==='ar'?'ar-EG':'en-US',{maximumFractionDigits:2}).format(n);
 const num=id=>Number($(id).value.replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫','.').trim()||NaN);
 const sum=(a,f)=>a.reduce((t,x)=>t+f(x),0);
 const today=()=>new Date().toLocaleDateString('en-CA');
 const say=t=>$('msg').textContent=t;
-function save(){try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){say('تعذر الحفظ على هذا الجهاز. انسخ نسخة احتياطية.')}}
+const isProtected=()=>!!LS(ENC);
+function cleanData(x){
+  const bad=()=>{throw new Error('invalid-data')};
+  const arr=(a,max=100000)=>{if(!Array.isArray(a)||a.length>max)bad();return a};
+  const str=(v,max,allowEmpty=false)=>{if(typeof v!=='string')bad();v=v.trim();if((!allowEmpty&&!v)||v.length>max)bad();return v};
+  const amount=(v,min=-1e12,max=1e12)=>{if(typeof v!=='number'||!Number.isFinite(v)||v<min||v>max)bad();return v};
+  const date=v=>{if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v))bad();return v};
+  if(!x||typeof x!=='object'||Array.isArray(x))bad();
+  const seenBarcodes=new Set();
+  const items=arr(x.items).map(i=>{
+    if(!i||typeof i!=='object')bad();
+    const bc=i.bc==null?'':str(String(i.bc),100,true);
+    if(bc&&seenBarcodes.has(bc))bad();if(bc)seenBarcodes.add(bc);
+    return{n:str(i.n,200),q:amount(i.q,0),c:amount(i.c,0),pr:amount(i.pr,0),bc};
+  });
+  const parties=arr(x.parties).map(p=>{if(!p||typeof p!=='object')bad();return{n:str(p.n,200),b:amount(p.b)}});
+  const sales=arr(x.sales).map(v=>{if(!v||typeof v!=='object'||!['sale','buy'].includes(v.type))bad();return{type:v.type,who:str(v.who,200),total:amount(v.total,0),profit:amount(v.profit),date:date(v.date)}});
+  const cash=arr(x.cash).map(c=>{if(!c||typeof c!=='object')bad();return{a:amount(c.a),n:str(c.n,500,true),date:date(c.date)}});
+  const ui={...base.ui,...(x.ui&&typeof x.ui==='object'&&!Array.isArray(x.ui)?x.ui:{})};
+  for(const k of['p','bg','card','tx'])if(!/^#[0-9a-f]{6}$/i.test(ui[k]))ui[k]=base.ui[k];
+  if(!['Tajawal','Cairo','Almarai','Noto Naskh Arabic'].includes(ui.f))ui.f=base.ui.f;
+  if(![14,16,18,20].includes(Number(ui.s)))ui.s=16;else ui.s=Number(ui.s);
+  if(!['en','ar'].includes(ui.num))ui.num='en';
+  return{v:2,items,parties,sales,cash,ui};
+}
+const b64e=bytes=>{const a=new Uint8Array(bytes);let out='';for(let i=0;i<a.length;i+=32768)out+=String.fromCharCode(...a.subarray(i,i+32768));return btoa(out)};
+const b64d=text=>Uint8Array.from(atob(text),c=>c.charCodeAt(0));
+async function deriveKey(secret,salt,iterations=ITER){
+  const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations},material,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function encryptWithKey(value,key,salt,iterations=ITER){
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(value)));
+  return{app:'mohaseb-mahmoul',v:2,kdf:'PBKDF2-SHA-256',iter:iterations,salt:b64e(salt),iv:b64e(iv),data:b64e(cipher)};
+}
+async function encryptJSON(value,secret){
+  const salt=crypto.getRandomValues(new Uint8Array(16));
+  return encryptWithKey(value,await deriveKey(secret,salt),salt);
+}
+function checkEnvelope(env){
+  if(!env||env.app!=='mohaseb-mahmoul'||env.v!==2||env.kdf!=='PBKDF2-SHA-256')throw new Error('invalid-envelope');
+  if(!Number.isInteger(env.iter)||env.iter<100000||env.iter>2000000)throw new Error('invalid-envelope');
+  const salt=b64d(env.salt),iv=b64d(env.iv);
+  if(salt.length!==16||iv.length!==12||typeof env.data!=='string'||!env.data)throw new Error('invalid-envelope');
+  return{salt,iv};
+}
+async function decryptWithKey(env,key){
+  const{iv}=checkEnvelope(env);
+  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv},key,b64d(env.data));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+async function decryptJSON(env,secret){
+  const{salt}=checkEnvelope(env);
+  return decryptWithKey(env,await deriveKey(secret,salt,env.iter));
+}
+function save(){
+  const snapshot=structuredClone(D),key=dataKey,salt=dataSalt;
+  saveQueue=saveQueue.then(async()=>{
+    if(key){
+      const env=await encryptWithKey(snapshot,key,salt);
+      localStorage.setItem(ENC,JSON.stringify(env));
+      localStorage.removeItem(KEY);
+    }else{
+      localStorage.setItem(KEY,JSON.stringify(snapshot));
+      localStorage.removeItem(ENC);
+    }
+  });
+  return saveQueue;
+}
+function loadPlain(){
+  const raw=LS(KEY);
+  D=raw?cleanData(JSON.parse(raw)):structuredClone(base);
+}
 function theme(){const s=document.documentElement.style,u=D.ui;for(const k of['p','bg','card','tx'])s.setProperty('--'+k,u[k]);s.setProperty('--f',"'"+u.f+"'");s.setProperty('--s',u.s+'px')}
 const inp=(id,l,num_)=>`<label>${l}<input id="${id}" ${num_?'inputmode="decimal"':''}></label>`;
+const pinInp=(id,l)=>`<label>${l}<input id="${id}" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label>`;
 const opts=(a,f)=>a.map((x,i)=>`<option value="${i}">${esc(f(x))}</option>`).join('');
 const row=(a,b)=>`<div class="row"><span>${a}</span><span>${b}</span></div>`;
 const list=(a,e)=>a.length?a.join(''):`<p>${e}</p>`;
@@ -52,7 +128,7 @@ stock(){return `<h1>المخزون</h1><div class="card">${inp('nm','اسم ال
 parties(){return `<h1>العملاء والموردون</h1><p>الموجب: لك عنده. السالب: له عندك.</p><div class="card">${inp('nm','الاسم')}<button class="go" data-a="party">إضافة</button></div>`+list(D.parties.map((p,i)=>row(esc(p.n),`${fmt(p.b)} ${p.b?`<button data-a="pay" data-i="${i}">تسديد كامل</button>`:''}`)),'لم تضف أحدًا بعد.')},
 cash(){return `<h1>الصندوق</h1><div class="card"><label>النوع<select id="k"><option value="1">إيراد أو إيداع</option><option value="-1">مصروف أو سحب</option></select></label>${inp('a','المبلغ',1)}${inp('nt','البيان')}<button class="go" data-a="cash">تسجيل الحركة</button></div>`+list(D.cash.slice().reverse().map(c=>row(`${esc(c.n)} <small>${c.date}</small>`,fmt(c.a))),'لا توجد حركات.')},
 look(){const u=D.ui,col=(k,l)=>`<label>${l}<input type="color" data-u="${k}" value="${u[k]}"></label>`,sel=(k,l,o)=>`<label>${l}<select data-u="${k}">${o.map(([v,t])=>`<option value="${v}" ${u[k]==v?'selected':''}>${t}</option>`).join('')}</select></label>`;
-return `<h1>المظهر</h1><div class="box">معاينة<b>${fmt(1234567.5)}</b></div><div class="card">${col('p','اللون الأساسي (اختر لونًا داكنًا)')}${col('bg','لون الخلفية')}${col('card','لون البطاقات')}${col('tx','لون النص')}${sel('f','نوع الخط',[['Tajawal','تجوال'],['Cairo','القاهرة'],['Almarai','المراعي'],['Noto Naskh Arabic','نسخ']])}${sel('s','حجم الخط',[[14,'صغير'],[16,'متوسط'],[18,'كبير'],[20,'كبير جدًا']])}${sel('num','شكل الأرقام',[['en','123'],['ar','١٢٣']])}<button data-a="dark">ألوان ليلية</button> <button data-a="reset">استعادة الألوان والخط</button></div><h2>قفل التطبيق</h2><div class="card">${inp('p1','رمز جديد (4 إلى 8 أرقام)',1)}${inp('p2','أعد كتابة الرمز',1)}<button class="go" data-a="setPin">حفظ رمز القفل</button>${localStorage.getItem('mm1pin')?'<button data-a="lockNow">قفل الآن</button> <button data-a="delPin">إلغاء القفل</button>':''}<p>إذا نسيت الرمز فلا يمكن استرجاعه. خذ نسخة احتياطية.</p></div>${PUB?`<p>الاشتراك فعال حتى ${localStorage.getItem('mm1lic')?.split('.')[0]||''}</p><button data-a="renew">إدخال رمز تجديد</button>`:''}<h2>النسخ الاحتياطي</h2><textarea id="bk" rows="4" placeholder="ألصق نسختك هنا للاستعادة"></textarea><button data-a="export">إظهار النسخة لنسخها</button> <button data-a="import">استعادة (تستبدل البيانات الحالية)</button>`}};
+return `<h1>المظهر</h1><div class="box">معاينة<b>${fmt(1234567.5)}</b></div><div class="card">${col('p','اللون الأساسي (اختر لونًا داكنًا)')}${col('bg','لون الخلفية')}${col('card','لون البطاقات')}${col('tx','لون النص')}${sel('f','نوع الخط',[['Tajawal','تجوال'],['Cairo','القاهرة'],['Almarai','المراعي'],['Noto Naskh Arabic','نسخ']])}${sel('s','حجم الخط',[[14,'صغير'],[16,'متوسط'],[18,'كبير'],[20,'كبير جدًا']])}${sel('num','شكل الأرقام',[['en','123'],['ar','١٢٣']])}<button data-a="dark">ألوان ليلية</button> <button data-a="reset">استعادة الألوان والخط</button></div><h2>حماية البيانات</h2><div class="card">${isProtected()?`<p>البيانات مشفرة على هذا الجهاز.</p>${pinInp('p0','الرمز الحالي')}${pinInp('p1','رمز جديد (6 إلى 8 أرقام)')}${pinInp('p2','أعد كتابة الرمز الجديد')}<button class="go" data-a="changePin">تغيير الرمز</button><button data-a="lockNow">قفل الآن</button> <button data-a="delPin">إلغاء الحماية</button>`:`<p>البيانات غير مشفرة حاليًا. فعّل الحماية لتشفيرها برمز من 6 إلى 8 أرقام.</p>${pinInp('p1','رمز الحماية (6 إلى 8 أرقام)')}${pinInp('p2','أعد كتابة الرمز')}<button class="go" data-a="setPin">تفعيل الحماية والتشفير</button>`}<p>إذا نسيت الرمز فلن يمكن فتح البيانات المشفرة. احتفظ بنسخة احتياطية مشفرة وكلمة مرورها في مكان آمن.</p></div>${PUB?`<p>الاشتراك فعال حتى ${localStorage.getItem('mm1lic')?.split('.')[0]||''}</p><button data-a="renew">إدخال رمز تجديد</button>`:''}<h2>النسخ الاحتياطي المشفر</h2><div class="card"><label>كلمة مرور النسخة (8 أحرف على الأقل)<input id="bpass" type="password" autocomplete="off"></label><textarea id="bk" rows="4" placeholder="ستظهر النسخة المشفرة هنا، أو الصق نسخة للاستعادة"></textarea><button class="go" data-a="export">إنشاء نسخة مشفرة</button><button data-a="import">استعادة النسخة (تستبدل البيانات الحالية)</button><p>يمكن استيراد النسخ القديمة غير المشفرة بعد تأكيد إضافي، لكن النسخ الجديدة مشفرة دائمًا.</p></div>`}};
 function invoice(t){const s=t==='sale';if(!D.items.length)return '<h1>لا توجد أصناف</h1><p>أضف صنفًا من المخزون أولًا.</p>';
 return `<h1>فاتورة ${s?'بيع':'شراء'}</h1><div class="card"><button class="go" data-a="scanSale">📷 مسح باركود الصنف</button><label>الصنف<select id="it">${opts(D.items,i=>i.n)}</select></label>${inp('q','الكمية',1)}${inp('pr','سعر الوحدة (اتركه فارغًا للسعر المسجل)',1)}<button class="go" data-a="line">إضافة للفاتورة</button></div>${lines.map(l=>row(`${esc(D.items[l.i].n)} × ${fmt(l.q)}`,fmt(l.q*l.pr))).join('')}<div class="box">الإجمالي<b>${fmt(sum(lines,l=>l.q*l.pr))}</b></div><label>الدفع<select id="who"><option value="">نقدًا</option>${opts(D.parties,p=>'آجل: '+p.n)}</select></label><button class="go" data-a="done">حفظ الفاتورة</button><button data-a="clear">تفريغ الفاتورة</button>`}
 function render(){$('v').innerHTML=views[tab]();$('n').innerHTML=[['home','الرئيسية'],['sale','بيع'],['buy','شراء'],['stock','المخزون'],['parties','الحسابات'],['cash','الصندوق'],['look','المظهر']].map(([k,l])=>`<button data-t="${k}" ${k===tab?'aria-current="page"':''}>${l}</button>`).join('')}
@@ -69,15 +145,12 @@ for(const l of lines){const x=D.items[l.i];if(s){profit+=l.q*(l.pr-x.c);x.q-=l.q
 if(p)p.b+=s?total:-total;else move(s?total:-total,s?'فاتورة بيع':'فاتورة شراء');
 D.sales.push({type:s?'sale':'buy',who:p?p.n:'نقدي',total,profit,date:today()});lines=[];tab='home'},
 dark(){Object.assign(D.ui,{p:'#0f766e',bg:'#101820',card:'#1b2733',tx:'#edf2f7'})},
-reset(){D.ui={...base.ui}},
-export(){$('bk').value=JSON.stringify(D);$('bk').select();return'انسخ النص واحفظه في مكان آمن.'},
-import(){try{const x=JSON.parse($('bk').value);if(!['items','parties','sales','cash'].every(k=>Array.isArray(x[k])))throw 0;D={...base,...x};save();theme();render()}catch(e){return'النص ليس نسخة احتياطية صحيحة.'}return'تمت الاستعادة.'}};
+reset(){D.ui={...base.ui}}};
 
 // ===== الاشتراك: ضع هنا المفتاح العام من صفحة المولّد. فارغ = الاشتراك متوقف
 const PUB='';
-const LS=k=>localStorage.getItem(k);
 const b64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
-let locked=false,scanning=false,fails=0,until=0;
+let locked=true,scanning=false;
 function device(){let d=LS('mm1dev');if(!d){d=[...crypto.getRandomValues(new Uint8Array(6))].map(x=>x.toString(16).padStart(2,'0')).join('').toUpperCase();localStorage.setItem('mm1dev',d)}return d}
 async function licensed(code){if(!PUB)return true;try{const[exp,sig]=code.trim().split('.');
 const seen=LS('mm1seen')||'',now=today()>seen?today():seen;localStorage.setItem('mm1seen',now);
@@ -87,37 +160,193 @@ return await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,b64(sig),new
 async function hash(pin,salt){const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(pin),'PBKDF2',false,['deriveBits']);
 return [...new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:new TextEncoder().encode(salt),iterations:150000},k,256))].join(',')}
 const digits=t=>t.replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).trim();
-function show(html){locked=true;$('lock').innerHTML='<div>'+html+'<p id="lm" role="alert"></p></div>';$('lock').hidden=false;document.querySelector('main').inert=$('n').inert=true}
-function open_(){locked=false;$('lock').hidden=true;$('lock').innerHTML='';document.querySelector('main').inert=$('n').inert=false}
+const validPin=pin=>/^\d{6,8}$/.test(pin);
+function lockState(){try{const x=JSON.parse(LS('mm1lock')||'{}');return{fails:Number(x.fails)||0,level:Number(x.level)||0,until:Number(x.until)||0}}catch(e){return{fails:0,level:0,until:0}}}
+function saveLockState(x){localStorage.setItem('mm1lock',JSON.stringify(x))}
+function registerFail(){
+  const x=lockState();x.fails++;
+  if(x.fails>=5){x.level++;x.fails=0;x.until=Date.now()+Math.min(30*(2**(x.level-1)),900)*1000}
+  saveLockState(x);return x;
+}
+function lockWaitMessage(){
+  const wait=Math.ceil((lockState().until-Date.now())/1000);
+  return wait>0?`محاولات كثيرة. انتظر ${wait} ثانية ثم حاول مجددًا.`:'';
+}
+function show(html){
+  locked=true;
+  $('v').innerHTML='';$('n').innerHTML='';$('msg').textContent='';
+  document.querySelector('main').style.visibility='hidden';
+  $('n').style.visibility='hidden';
+  $('lock').innerHTML='<div>'+html+'<p id="lm" role="alert"></p></div>';
+  $('lock').hidden=false;
+  document.querySelector('main').inert=$('n').inert=true;
+}
+function open_(){
+  locked=false;
+  $('lock').hidden=true;$('lock').innerHTML='';
+  document.querySelector('main').style.visibility='';
+  $('n').style.visibility='';
+  document.querySelector('main').inert=$('n').inert=false;
+  theme();render();
+}
 function subScreen(){show(`<h1>تفعيل الاشتراك</h1><p>أرسل رقم جهازك إلى البائع ليعطيك رمز التفعيل.</p><p><b>${device()}</b></p><label>رمز التفعيل<textarea id="code" rows="4"></textarea></label><button class="go" data-l="activate">تفعيل</button>`)}
-function pinScreen(){show('<h1>التطبيق مقفل</h1><label>رمز القفل<input id="pin" type="password" inputmode="numeric" maxlength="8"></label><button class="go" data-l="unlock">فتح</button>')}
-async function guard(){show('<p>...</p>');if(!await licensed(LS('mm1lic')||''))return subScreen();if(LS('mm1pin'))return pinScreen();open_()}
+function pinScreen(legacy=false){
+  show(`<h1>التطبيق مقفل</h1><p>${legacy?'أدخل رمز القفل القديم، ثم سنحوّل بياناتك إلى التشفير الجديد.':'أدخل رمز الحماية لفتح البيانات المشفرة.'}</p><label>رمز القفل<input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><button class="go" data-l="unlock">فتح</button>`);
+}
+function setupScreen(allowSkip=true){
+  show(`<h1>حماية بياناتك</h1><p>فعّل رمزًا من 6 إلى 8 أرقام لتشفير بيانات المحاسبة على هذا الجهاز. إذا نسيت الرمز فلن يمكن فتح البيانات المشفرة، لذلك احتفظ بنسخة احتياطية مشفرة.</p><label>رمز الحماية<input id="pin1" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><label>أعد كتابة الرمز<input id="pin2" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><button class="go" data-l="setupPin">تفعيل الحماية والتشفير</button>${allowSkip?'<button data-l="skipSetup">المتابعة دون تشفير</button>':''}`);
+}
+async function enableProtection(pin){
+  const oldKey=dataKey,oldSalt=dataSalt;
+  dataSalt=crypto.getRandomValues(new Uint8Array(16));
+  dataKey=await deriveKey(pin,dataSalt);
+  try{
+    await save();
+    localStorage.removeItem('mm1pin');
+    localStorage.setItem('mm1choice','1');
+    localStorage.removeItem('mm1lock');
+  }catch(e){dataKey=oldKey;dataSalt=oldSalt;throw e}
+}
+async function verifyCurrentPin(pin){
+  if(!isProtected()||!dataSalt)return false;
+  try{
+    await saveQueue;
+    const env=JSON.parse(LS(ENC));
+    const key=await deriveKey(pin,dataSalt,env.iter);
+    await decryptWithKey(env,key);
+    return true;
+  }catch(e){return false}
+}
+async function guard(){
+  show('<p>جارٍ التحقق…</p>');
+  if(!await licensed(LS('mm1lic')||''))return subScreen();
+  if(isProtected())return pinScreen(false);
+  if(LS('mm1pin'))return pinScreen(true);
+  try{loadPlain()}catch(e){
+    return show('<h1>تعذر قراءة البيانات</h1><p>البيانات المحلية غير صالحة، ولم يتم حذفها أو استبدالها. تواصل مع مطوّر التطبيق قبل إعادة تثبيته.</p>');
+  }
+  if(!LS('mm1choice'))return setupScreen(true);
+  open_();
+}
 const lockActs={
-async activate(){const c=$('code').value.trim();if(!await licensed(c))return $('lm').textContent='الرمز غير صحيح أو منتهي.';localStorage.setItem('mm1lic',c);guard()},
-async unlock(){if(Date.now()<until)return $('lm').textContent='انتظر 30 ثانية ثم حاول.';const[s,v]=LS('mm1pin').split(':');
-if(await hash(digits($('pin').value),s)===v){fails=0;return open_()}
-if(++fails>=5){fails=0;until=Date.now()+30000}$('lm').textContent='رمز خاطئ.'}};
+async activate(){const c=$('code').value.trim();if(!await licensed(c))return $('lm').textContent='الرمز غير صحيح أو منتهي.';localStorage.setItem('mm1lic',c);await guard()},
+async setupPin(){
+  const a=digits($('pin1').value),b=digits($('pin2').value);
+  if(!validPin(a))return $('lm').textContent='الرمز من 6 إلى 8 أرقام.';
+  if(a!==b)return $('lm').textContent='الرمزان غير متطابقين.';
+  try{await enableProtection(a);open_();say('تم تفعيل حماية البيانات وتشفيرها.')}
+  catch(e){$('lm').textContent='تعذر تفعيل الحماية أو حفظ البيانات.'}
+},
+async skipSetup(){localStorage.setItem('mm1choice','1');open_();say('يمكنك تفعيل التشفير لاحقًا من شاشة المظهر.')},
+async unlock(){
+  const wait=lockWaitMessage();
+  if(wait)return $('lm').textContent=wait;
+  const pin=digits($('pin').value);
+  try{
+    if(isProtected()){
+      const env=JSON.parse(LS(ENC));
+      const{salt}=checkEnvelope(env);
+      const key=await deriveKey(pin,salt,env.iter);
+      const data=cleanData(await decryptWithKey(env,key));
+      if(!await licensed(LS('mm1lic')||'')){D=structuredClone(base);dataKey=null;dataSalt=null;return subScreen()}
+      D=data;dataKey=key;dataSalt=salt;
+      localStorage.removeItem('mm1lock');
+      open_();
+    }else{
+      const[s,v]=(LS('mm1pin')||'').split(':');
+      if(!s||await hash(pin,s)!==v)throw new Error('bad-pin');
+      loadPlain();
+      localStorage.removeItem('mm1lock');
+      setupScreen(false);
+    }
+  }catch(e){
+    registerFail();
+    $('lm').textContent=lockWaitMessage()||'رمز خاطئ.';
+  }
+}};
 async function scan(){const B=window.Capacitor?.Plugins?.BarcodeScanner;if(!B){say('المسح يعمل داخل تطبيق APK فقط.');return}
 scanning=true;try{if(!(await B.isGoogleBarcodeScannerModuleAvailable()).available){await B.installGoogleBarcodeScannerModule();say('يجري تنزيل قارئ الباركود. تأكد من الإنترنت ثم أعد المحاولة بعد دقيقة.');return}
 return (await B.scan()).barcodes[0]?.rawValue}
 catch(e){if(!/cancel/i.test(e.message))say('تعذر المسح: '+e.message)}finally{setTimeout(()=>scanning=false,800)}}
 const asyncActs={
 async scanNew(){const c=await scan();if(c)$('bc').value=c},
-async scanSet(el){const c=await scan();if(!c)return;const i=+el.dataset.i;if(D.items.some((x,j)=>j!==i&&x.bc===c))return say('هذا الباركود مسجل لصنف آخر.');D.items[i].bc=c;save();render();say('تم ربط الباركود.')},
+async scanSet(el){const c=await scan();if(!c)return;const i=+el.dataset.i;if(D.items.some((x,j)=>j!==i&&x.bc===c))return say('هذا الباركود مسجل لصنف آخر.');D.items[i].bc=c;await save();render();say('تم ربط الباركود.')},
 async scanSale(){const c=await scan();if(!c)return;const i=D.items.findIndex(x=>x.bc===c);if(i<0)return say('لا يوجد صنف بهذا الباركود: '+c);$('it').value=i;$('q').value=1;say('تم اختيار: '+D.items[i].n+'. اضغط إضافة للفاتورة.')},
-async setPin(){const a=digits($('p1').value),b=digits($('p2').value);if(!/^\d{4,8}$/.test(a))return say('الرمز من 4 إلى 8 أرقام.');if(a!==b)return say('الرمزان غير متطابقين.');
-const s=crypto.randomUUID();localStorage.setItem('mm1pin',s+':'+await hash(a,s));render();say('تم تفعيل القفل.')},
-async delPin(){localStorage.removeItem('mm1pin');render();say('أُلغي القفل.')},
-async lockNow(){pinScreen()},
-async renew(){subScreen()}};
-document.addEventListener('visibilitychange',()=>{if(!document.hidden||scanning)return;if(LS('mm1pin'))pinScreen()});
+async setPin(){
+  const a=digits($('p1').value),b=digits($('p2').value);
+  if(!validPin(a))return say('الرمز من 6 إلى 8 أرقام.');
+  if(a!==b)return say('الرمزان غير متطابقين.');
+  await enableProtection(a);render();say('تم تفعيل حماية البيانات وتشفيرها.');
+},
+async changePin(){
+  const current=digits($('p0').value),a=digits($('p1').value),b=digits($('p2').value);
+  if(!validPin(a))return say('الرمز الجديد من 6 إلى 8 أرقام.');
+  if(a!==b)return say('الرمزان الجديدان غير متطابقين.');
+  if(!await verifyCurrentPin(current))return say('الرمز الحالي غير صحيح.');
+  await enableProtection(a);render();say('تم تغيير رمز الحماية وإعادة تشفير البيانات.');
+},
+async delPin(){
+  const current=digits($('p0').value);
+  if(!await verifyCurrentPin(current))return say('الرمز الحالي غير صحيح.');
+  if(!confirm('سيتم إلغاء التشفير وحفظ البيانات كنص واضح على الجهاز. هل أنت متأكد؟'))return;
+  const oldKey=dataKey,oldSalt=dataSalt;
+  dataKey=null;dataSalt=null;
+  try{await save();localStorage.setItem('mm1choice','1');render();say('أُلغيت حماية البيانات.')}
+  catch(e){dataKey=oldKey;dataSalt=oldSalt;throw e}
+},
+async lockNow(){
+  try{await saveQueue}catch(e){}
+  dataKey=null;dataSalt=null;D=structuredClone(base);lines=[];tab='home';
+  if(isProtected())pinScreen(false);else await guard();
+},
+async renew(){try{await saveQueue}catch(e){}subScreen()},
+async export(){
+  const pass=$('bpass').value;
+  if(pass.length<8)return say('كلمة مرور النسخة يجب أن تكون 8 أحرف على الأقل.');
+  const env=await encryptJSON(D,pass);
+  $('bk').value=JSON.stringify(env);
+  $('bk').select();
+  say('انسخ النسخة المشفرة واحفظها مع كلمة مرورها في مكانين آمنين منفصلين.');
+},
+async import(){
+  let parsed;
+  try{parsed=JSON.parse($('bk').value)}catch(e){return say('النص ليس نسخة احتياطية صحيحة.')}
+  let restored;
+  try{
+    if(parsed&&parsed.app==='mohaseb-mahmoul'){
+      const pass=$('bpass').value;
+      if(pass.length<8)return say('أدخل كلمة مرور النسخة المشفرة.');
+      restored=cleanData(await decryptJSON(parsed,pass));
+    }else{
+      restored=cleanData(parsed);
+      if(!confirm('هذه نسخة قديمة غير مشفرة. هل تريد استيرادها؟'))return;
+    }
+  }catch(e){return say('تعذر فتح النسخة. تحقق من كلمة المرور وسلامة النص.')}
+  const summary=`سيتم استبدال البيانات الحالية بـ ${restored.items.length} صنف و${restored.parties.length} حساب و${restored.sales.length} فاتورة و${restored.cash.length} حركة صندوق. هل تريد المتابعة؟`;
+  if(!confirm(summary))return;
+  const previous=structuredClone(D);
+  D=restored;
+  try{await save();theme();render();say('تمت استعادة النسخة الاحتياطية.')}
+  catch(e){D=previous;await save();theme();render();say('تعذر حفظ النسخة المستعادة، وتم الاحتفاظ بالبيانات السابقة.')}
+}};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&!scanning&&!locked&&isProtected())asyncActs.lockNow()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!scanning&&!locked&&PUB)licensed(LS('mm1lic')||'').then(ok=>ok||subScreen())});
-document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;say('');
-if(b.dataset.l){lockActs[b.dataset.l]();return}
-if(locked)return;
-if(asyncActs[b.dataset.a]){asyncActs[b.dataset.a](b);return}
-if(b.dataset.t){tab=b.dataset.t;lines=[];render();scrollTo(0,0);return}
-const a=b.dataset.a,err=acts[a](b);if(a==='export'||a==='import')return say(err);if(err)return say(err);save();theme();render()});
-document.addEventListener('change',e=>{const k=e.target.dataset.u;if(!k)return;D.ui[k]=e.target.value;save();theme();render()});
-theme();render();guard();
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b)return;say('');
+  try{
+    if(b.dataset.l){await lockActs[b.dataset.l]();return}
+    if(locked)return;
+    if(asyncActs[b.dataset.a]){await asyncActs[b.dataset.a](b);return}
+    if(b.dataset.t){tab=b.dataset.t;lines=[];render();scrollTo(0,0);return}
+    const err=acts[b.dataset.a](b);
+    if(err)return say(err);
+    await save();theme();render();
+  }catch(err){say('تعذر إتمام العملية أو حفظ البيانات على هذا الجهاز.')}
+});
+document.addEventListener('change',async e=>{
+  const k=e.target.dataset.u;if(!k)return;
+  D.ui[k]=k==='s'?Number(e.target.value):e.target.value;
+  try{await save();theme();render()}catch(err){say('تعذر حفظ المظهر على هذا الجهاز.')}
+});
+theme();guard();
 </script></body></html>

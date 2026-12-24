@@ -1,0 +1,8 @@
+node_modules/
+www/
+android/
+assets/
+*.keystore
+*.jks
+key.properties
+.env*

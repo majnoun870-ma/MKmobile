@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>محاسب محمول</title>
+<meta name="claude:search" content="تطبيق محاسبة عربي للمتاجر الصغيرة: بيع وشراء ومخزون وصندوق وحسابات العملاء، مع شاشة لتغيير الألوان والخط وشكل الأرقام. Arabic mobile accounting app.">
+<link href="https://fonts.googleapis.com/css2?family=Almarai:wght@400;700&family=Cairo:wght@400;700&family=Noto+Naskh+Arabic:wght@400;700&family=Tajawal:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--p:#1d4e89;--bg:#eef2f6;--card:#fff;--tx:#14212e;--f:Tajawal;--s:16px;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:inherit}html{font-size:var(--s);scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:var(--f),Tahoma,sans-serif;line-height:1.6}
+main{max-width:640px;margin:auto;padding:16px 16px 110px}
+h1{font-size:1.3rem;margin:0 0 12px}h2{font-size:1.05rem;margin:20px 0 6px}
+.box{background:var(--p);color:#fff;border-radius:4px 4px 24px 24px;padding:18px}
+.box b{display:block;font-size:2.2rem}
+.row{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid #8884;align-items:center}
+.card{background:var(--card);border-radius:10px;padding:4px 14px 14px;margin-top:12px}
+label{display:block;margin-top:10px}
+input,select,textarea,button{font:inherit;color:var(--tx);background:var(--card);border:1px solid #8888;border-radius:8px;padding:9px;width:100%}
+button{cursor:pointer;width:auto}button.go{background:var(--p);color:#fff;border-color:var(--p);width:100%;margin-top:12px}
+input[type=color]{height:44px;padding:3px}
+:focus-visible{outline:3px solid var(--p);outline-offset:2px}
+nav{position:fixed;bottom:0;left:0;right:0;background:var(--card);display:flex;overflow-x:auto;border-top:1px solid #8884;padding:6px 6px calc(6px + env(safe-area-inset-bottom,0px))}
+nav button{flex:1;border:0;white-space:nowrap;font-size:.85rem;padding:10px 6px}
+nav button[aria-current]{background:var(--p);color:#fff}
+#msg{min-height:1.6em;font-weight:700}
+#lock{position:fixed;inset:0;z-index:9;background:var(--bg);overflow:auto;padding:calc(48px + env(safe-area-inset-top,0px)) 24px 24px}
+#lock[hidden]{display:none}#lock>div{max-width:420px;margin:auto}#lock textarea,#lock input{direction:ltr}
+</style></head><body>
+<main><div id="msg" role="status"></div><div id="v"></div></main><nav id="n"></nav><div id="lock" hidden></div>
+<script>
+const KEY='mm1',base={items:[],parties:[],sales:[],cash:[],ui:{p:'#1d4e89',bg:'#eef2f6',card:'#ffffff',tx:'#14212e',f:'Tajawal',s:16,num:'en'}};
+let D=structuredClone(base),tab='home',lines=[];
+try{D={...D,...JSON.parse(localStorage.getItem(KEY)||'{}')}}catch(e){}
+const $=id=>document.getElementById(id);
+const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt=n=>new Intl.NumberFormat(D.ui.num==='ar'?'ar-EG':'en-US',{maximumFractionDigits:2}).format(n);
+const num=id=>Number($(id).value.replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫','.').trim()||NaN);
+const sum=(a,f)=>a.reduce((t,x)=>t+f(x),0);
+const today=()=>new Date().toLocaleDateString('en-CA');
+const say=t=>$('msg').textContent=t;
+function save(){try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){say('تعذر الحفظ على هذا الجهاز. انسخ نسخة احتياطية.')}}
+function theme(){const s=document.documentElement.style,u=D.ui;for(const k of['p','bg','card','tx'])s.setProperty('--'+k,u[k]);s.setProperty('--f',"'"+u.f+"'");s.setProperty('--s',u.s+'px')}
+const inp=(id,l,num_)=>`<label>${l}<input id="${id}" ${num_?'inputmode="decimal"':''}></label>`;
+const opts=(a,f)=>a.map((x,i)=>`<option value="${i}">${esc(f(x))}</option>`).join('');
+const row=(a,b)=>`<div class="row"><span>${a}</span><span>${b}</span></div>`;
+const list=(a,e)=>a.length?a.join(''):`<p>${e}</p>`;
+const views={
+home(){const t=D.sales.filter(s=>s.type==='sale'&&s.date===today());
+return `<h1>محاسب محمول</h1><div class="box">رصيد الصندوق<b>${fmt(sum(D.cash,c=>c.a))}</b></div><div class="card">${row('مبيعات اليوم',fmt(sum(t,s=>s.total)))}${row('ربح مبيعات اليوم',fmt(sum(t,s=>s.profit)))}${row('قيمة المخزون بالتكلفة',fmt(sum(D.items,i=>i.q*i.c)))}</div><h2>آخر الفواتير</h2>`+list(D.sales.slice(-8).reverse().map(s=>row(`${s.type==='sale'?'بيع':'شراء'}: ${esc(s.who)} <small>${s.date}</small>`,fmt(s.total))),'لا توجد فواتير بعد. ابدأ بإضافة صنف من المخزون.')},
+sale:()=>invoice('sale'),buy:()=>invoice('buy'),
+stock(){return `<h1>المخزون</h1><div class="card">${inp('nm','اسم الصنف')}${inp('bc','الباركود (اختياري)')}<button data-a="scanNew">📷 مسح الباركود</button>${inp('q','الكمية',1)}${inp('c','سعر التكلفة',1)}${inp('pr','سعر البيع',1)}<button class="go" data-a="item">إضافة الصنف</button></div>`+list(D.items.map(i=>row(`${esc(i.n)} <small>بيع ${fmt(i.pr)}</small>`,`الكمية ${fmt(i.q)} <button data-a="scanSet" data-i="${D.items.indexOf(i)}">${i.bc?'تغيير الباركود':'ربط باركود'}</button>`)),'المخزون فارغ.')},
+parties(){return `<h1>العملاء والموردون</h1><p>الموجب: لك عنده. السالب: له عندك.</p><div class="card">${inp('nm','الاسم')}<button class="go" data-a="party">إضافة</button></div>`+list(D.parties.map((p,i)=>row(esc(p.n),`${fmt(p.b)} ${p.b?`<button data-a="pay" data-i="${i}">تسديد كامل</button>`:''}`)),'لم تضف أحدًا بعد.')},
+cash(){return `<h1>الصندوق</h1><div class="card"><label>النوع<select id="k"><option value="1">إيراد أو إيداع</option><option value="-1">مصروف أو سحب</option></select></label>${inp('a','المبلغ',1)}${inp('nt','البيان')}<button class="go" data-a="cash">تسجيل الحركة</button></div>`+list(D.cash.slice().reverse().map(c=>row(`${esc(c.n)} <small>${c.date}</small>`,fmt(c.a))),'لا توجد حركات.')},
+look(){const u=D.ui,col=(k,l)=>`<label>${l}<input type="color" data-u="${k}" value="${u[k]}"></label>`,sel=(k,l,o)=>`<label>${l}<select data-u="${k}">${o.map(([v,t])=>`<option value="${v}" ${u[k]==v?'selected':''}>${t}</option>`).join('')}</select></label>`;
+return `<h1>المظهر</h1><div class="box">معاينة<b>${fmt(1234567.5)}</b></div><div class="card">${col('p','اللون الأساسي (اختر لونًا داكنًا)')}${col('bg','لون الخلفية')}${col('card','لون البطاقات')}${col('tx','لون النص')}${sel('f','نوع الخط',[['Tajawal','تجوال'],['Cairo','القاهرة'],['Almarai','المراعي'],['Noto Naskh Arabic','نسخ']])}${sel('s','حجم الخط',[[14,'صغير'],[16,'متوسط'],[18,'كبير'],[20,'كبير جدًا']])}${sel('num','شكل الأرقام',[['en','123'],['ar','١٢٣']])}<button data-a="dark">ألوان ليلية</button> <button data-a="reset">استعادة الألوان والخط</button></div><h2>قفل التطبيق</h2><div class="card">${inp('p1','رمز جديد (4 إلى 8 أرقام)',1)}${inp('p2','أعد كتابة الرمز',1)}<button class="go" data-a="setPin">حفظ رمز القفل</button>${localStorage.getItem('mm1pin')?'<button data-a="lockNow">قفل الآن</button> <button data-a="delPin">إلغاء القفل</button>':''}<p>إذا نسيت الرمز فلا يمكن استرجاعه. خذ نسخة احتياطية.</p></div>${PUB?`<p>الاشتراك فعال حتى ${localStorage.getItem('mm1lic')?.split('.')[0]||''}</p><button data-a="renew">إدخال رمز تجديد</button>`:''}<h2>النسخ الاحتياطي</h2><textarea id="bk" rows="4" placeholder="ألصق نسختك هنا للاستعادة"></textarea><button data-a="export">إظهار النسخة لنسخها</button> <button data-a="import">استعادة (تستبدل البيانات الحالية)</button>`}};
+function invoice(t){const s=t==='sale';if(!D.items.length)return '<h1>لا توجد أصناف</h1><p>أضف صنفًا من المخزون أولًا.</p>';
+return `<h1>فاتورة ${s?'بيع':'شراء'}</h1><div class="card"><button class="go" data-a="scanSale">📷 مسح باركود الصنف</button><label>الصنف<select id="it">${opts(D.items,i=>i.n)}</select></label>${inp('q','الكمية',1)}${inp('pr','سعر الوحدة (اتركه فارغًا للسعر المسجل)',1)}<button class="go" data-a="line">إضافة للفاتورة</button></div>${lines.map(l=>row(`${esc(D.items[l.i].n)} × ${fmt(l.q)}`,fmt(l.q*l.pr))).join('')}<div class="box">الإجمالي<b>${fmt(sum(lines,l=>l.q*l.pr))}</b></div><label>الدفع<select id="who"><option value="">نقدًا</option>${opts(D.parties,p=>'آجل: '+p.n)}</select></label><button class="go" data-a="done">حفظ الفاتورة</button><button data-a="clear">تفريغ الفاتورة</button>`}
+function render(){$('v').innerHTML=views[tab]();$('n').innerHTML=[['home','الرئيسية'],['sale','بيع'],['buy','شراء'],['stock','المخزون'],['parties','الحسابات'],['cash','الصندوق'],['look','المظهر']].map(([k,l])=>`<button data-t="${k}" ${k===tab?'aria-current="page"':''}>${l}</button>`).join('')}
+const move=(a,n)=>D.cash.push({a,n,date:today()});
+const acts={
+item(){const n=$('nm').value.trim(),q=num('q'),c=num('c'),pr=num('pr');if(!n||!(q>=0&&c>=0&&pr>=0))return'أدخل الاسم وأرقامًا صحيحة.';const bc=$('bc').value.trim();if(bc&&D.items.some(i=>i.bc===bc))return'هذا الباركود مسجل لصنف آخر.';D.items.push({n,q,c,pr,bc})},
+party(){const n=$('nm').value.trim();if(!n)return'أدخل الاسم.';D.parties.push({n,b:0})},
+pay(el){const p=D.parties[el.dataset.i];move(p.b,'تسديد: '+p.n);p.b=0},
+cash(){const a=num('a');if(!(a>0))return'أدخل مبلغًا أكبر من صفر.';move(a*$('k').value,$('nt').value.trim()||'بدون بيان')},
+line(){const i=+$('it').value,x=D.items[i],q=num('q'),pr=$('pr').value.trim()?num('pr'):(tab==='sale'?x.pr:x.c);if(!(q>0&&pr>=0))return'أدخل كمية وسعرًا صحيحين.';if(tab==='sale'&&q+sum(lines.filter(l=>l.i===i),l=>l.q)>x.q)return'الكمية أكبر من المتوفر.';lines.push({i,q,pr})},
+clear(){lines=[]},
+done(){if(!lines.length)return'الفاتورة فارغة.';const s=tab==='sale',total=sum(lines,l=>l.q*l.pr),w=$('who').value,p=w===''?null:D.parties[w];let profit=0;
+for(const l of lines){const x=D.items[l.i];if(s){profit+=l.q*(l.pr-x.c);x.q-=l.q}else{x.c=(x.q*x.c+l.q*l.pr)/(x.q+l.q);x.q+=l.q}}
+if(p)p.b+=s?total:-total;else move(s?total:-total,s?'فاتورة بيع':'فاتورة شراء');
+D.sales.push({type:s?'sale':'buy',who:p?p.n:'نقدي',total,profit,date:today()});lines=[];tab='home'},
+dark(){Object.assign(D.ui,{p:'#0f766e',bg:'#101820',card:'#1b2733',tx:'#edf2f7'})},
+reset(){D.ui={...base.ui}},
+export(){$('bk').value=JSON.stringify(D);$('bk').select();return'انسخ النص واحفظه في مكان آمن.'},
+import(){try{const x=JSON.parse($('bk').value);if(!['items','parties','sales','cash'].every(k=>Array.isArray(x[k])))throw 0;D={...base,...x};save();theme();render()}catch(e){return'النص ليس نسخة احتياطية صحيحة.'}return'تمت الاستعادة.'}};
+
+// ===== الاشتراك: ضع هنا المفتاح العام من صفحة المولّد. فارغ = الاشتراك متوقف
+const PUB='';
+const LS=k=>localStorage.getItem(k);
+const b64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+let locked=false,scanning=false,fails=0,until=0;
+function device(){let d=LS('mm1dev');if(!d){d=[...crypto.getRandomValues(new Uint8Array(6))].map(x=>x.toString(16).padStart(2,'0')).join('').toUpperCase();localStorage.setItem('mm1dev',d)}return d}
+async function licensed(code){if(!PUB)return true;try{const[exp,sig]=code.trim().split('.');
+const seen=LS('mm1seen')||'',now=today()>seen?today():seen;localStorage.setItem('mm1seen',now);
+if(!/^\d{4}-\d\d-\d\d$/.test(exp)||exp<now)return false;
+const key=await crypto.subtle.importKey('spki',b64(PUB),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+return await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,b64(sig),new TextEncoder().encode(device()+'|'+exp))}catch(e){return false}}
+async function hash(pin,salt){const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(pin),'PBKDF2',false,['deriveBits']);
+return [...new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:new TextEncoder().encode(salt),iterations:150000},k,256))].join(',')}
+const digits=t=>t.replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).trim();
+function show(html){locked=true;$('lock').innerHTML='<div>'+html+'<p id="lm" role="alert"></p></div>';$('lock').hidden=false;document.querySelector('main').inert=$('n').inert=true}
+function open_(){locked=false;$('lock').hidden=true;$('lock').innerHTML='';document.querySelector('main').inert=$('n').inert=false}
+function subScreen(){show(`<h1>تفعيل الاشتراك</h1><p>أرسل رقم جهازك إلى البائع ليعطيك رمز التفعيل.</p><p><b>${device()}</b></p><label>رمز التفعيل<textarea id="code" rows="4"></textarea></label><button class="go" data-l="activate">تفعيل</button>`)}
+function pinScreen(){show('<h1>التطبيق مقفل</h1><label>رمز القفل<input id="pin" type="password" inputmode="numeric" maxlength="8"></label><button class="go" data-l="unlock">فتح</button>')}
+async function guard(){show('<p>...</p>');if(!await licensed(LS('mm1lic')||''))return subScreen();if(LS('mm1pin'))return pinScreen();open_()}
+const lockActs={
+async activate(){const c=$('code').value.trim();if(!await licensed(c))return $('lm').textContent='الرمز غير صحيح أو منتهي.';localStorage.setItem('mm1lic',c);guard()},
+async unlock(){if(Date.now()<until)return $('lm').textContent='انتظر 30 ثانية ثم حاول.';const[s,v]=LS('mm1pin').split(':');
+if(await hash(digits($('pin').value),s)===v){fails=0;return open_()}
+if(++fails>=5){fails=0;until=Date.now()+30000}$('lm').textContent='رمز خاطئ.'}};
+async function scan(){const B=window.Capacitor?.Plugins?.BarcodeScanner;if(!B){say('المسح يعمل داخل تطبيق APK فقط.');return}
+scanning=true;try{if(!(await B.isGoogleBarcodeScannerModuleAvailable()).available){await B.installGoogleBarcodeScannerModule();say('يجري تنزيل قارئ الباركود. تأكد من الإنترنت ثم أعد المحاولة بعد دقيقة.');return}
+return (await B.scan()).barcodes[0]?.rawValue}
+catch(e){if(!/cancel/i.test(e.message))say('تعذر المسح: '+e.message)}finally{setTimeout(()=>scanning=false,800)}}
+const asyncActs={
+async scanNew(){const c=await scan();if(c)$('bc').value=c},
+async scanSet(el){const c=await scan();if(!c)return;const i=+el.dataset.i;if(D.items.some((x,j)=>j!==i&&x.bc===c))return say('هذا الباركود مسجل لصنف آخر.');D.items[i].bc=c;save();render();say('تم ربط الباركود.')},
+async scanSale(){const c=await scan();if(!c)return;const i=D.items.findIndex(x=>x.bc===c);if(i<0)return say('لا يوجد صنف بهذا الباركود: '+c);$('it').value=i;$('q').value=1;say('تم اختيار: '+D.items[i].n+'. اضغط إضافة للفاتورة.')},
+async setPin(){const a=digits($('p1').value),b=digits($('p2').value);if(!/^\d{4,8}$/.test(a))return say('الرمز من 4 إلى 8 أرقام.');if(a!==b)return say('الرمزان غير متطابقين.');
+const s=crypto.randomUUID();localStorage.setItem('mm1pin',s+':'+await hash(a,s));render();say('تم تفعيل القفل.')},
+async delPin(){localStorage.removeItem('mm1pin');render();say('أُلغي القفل.')},
+async lockNow(){pinScreen()},
+async renew(){subScreen()}};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden||scanning)return;if(LS('mm1pin'))pinScreen()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!scanning&&!locked&&PUB)licensed(LS('mm1lic')||'').then(ok=>ok||subScreen())});
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;say('');
+if(b.dataset.l){lockActs[b.dataset.l]();return}
+if(locked)return;
+if(asyncActs[b.dataset.a]){asyncActs[b.dataset.a](b);return}
+if(b.dataset.t){tab=b.dataset.t;lines=[];render();scrollTo(0,0);return}
+const a=b.dataset.a,err=acts[a](b);if(a==='export'||a==='import')return say(err);if(err)return say(err);save();theme();render()});
+document.addEventListener('change',e=>{const k=e.target.dataset.u;if(!k)return;D.ui[k]=e.target.value;save();theme();render()});
+theme();render();guard();
+</script></body></html>

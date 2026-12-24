@@ -1,0 +1,31 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build
+        run: |
+          mkdir www && cp index.html www/
+          npm init -y
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor-mlkit/barcode-scanning@7.5.0
+          echo '{"appId":"com.mohasebmahmoul.app","appName":"محاسب محمول","webDir":"www"}' > capacitor.config.json
+          npx cap add android
+          mkdir assets
+          for f in icon-only icon-foreground icon-background; do cp logo.png assets/$f.png; done
+          npm install -D @capacitor/assets@3
+          npx capacitor-assets generate --android
+          sed -i 's#</application>#<meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui"/></application>#' android/app/src/main/AndroidManifest.xml
+          cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v6
+        with:
+          name: mohaseb-mahmoul-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
